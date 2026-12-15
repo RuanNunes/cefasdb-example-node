@@ -1,3 +1,5 @@
+import { createServer } from 'node:http';
+
 const endpoint = (process.env.CEFAS_URL || 'http://127.0.0.1:8080').replace(/\/+$/, '');
 const table = 'node_preferences';
 
@@ -6,7 +8,7 @@ async function post(path, payload, expected) {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(5000),
+    signal: AbortSignal.timeout(3000),
   });
   if (!expected.includes(response.status)) {
     const detail = await response.text();
@@ -38,7 +40,34 @@ async function load(id) {
 async function main() {
   await (await post('/v1/tables', { name: table, keySchema: { pk: 'id' } }, [201, 409])).text();
   await save('demo-user', { theme: 'dark', emailDigest: false });
-  console.log(JSON.stringify({ saved: await load('demo-user'), missing: await load('not-seeded') }));
+  if (process.argv[2] !== '--serve') {
+    console.log(JSON.stringify(await example()));
+    return;
+  }
+
+  const server = createServer(async (request, response) => {
+    if (request.url !== '/preferences') {
+      response.writeHead(404).end();
+      return;
+    }
+    if (request.method !== 'GET') {
+      response.writeHead(405, { allow: 'GET' }).end();
+      return;
+    }
+    try {
+      const result = await example();
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(result));
+    } catch (error) {
+      console.error('Preferences lookup failed:', error);
+      response.writeHead(503, { 'content-type': 'text/plain' }).end('CefasDB read failed');
+    }
+  });
+  server.listen(8080, '0.0.0.0', () => console.log('Serving preferences on :8080'));
+}
+
+async function example() {
+  const [saved, missing] = await Promise.all([load('demo-user'), load('not-seeded')]);
+  return { saved, missing };
 }
 
 main().catch((error) => {
